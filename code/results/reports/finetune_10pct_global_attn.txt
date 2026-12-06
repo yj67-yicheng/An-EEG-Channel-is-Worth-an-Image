@@ -1,0 +1,18 @@
+All Downstream Fine-Tuning (global_attn)
+Started: 2026-08-05T04:51:00Z
+Finished: 2026-08-05T11:01:42Z
+CUDA_VISIBLE_DEVICES: 0,1,2,3
+Early stopping: patience=10, min_delta=0
+
+Comparison note: CBraMod paper values are full fine-tuning results. These runs use the MAE heatmap downstream model where we train MAE encoder block MLP/norm layers, final MAE encoder norm, all global attention, and classifier.
+
+| Task | Status | Metric | Ours test | CBraMod paper | Difference | Best epoch | Epochs | Log |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| FACED | completed | cohen_kappa | 0.0483 | 0.5041 | -0.4558 | 24 | 34 (ES@34) | logs/finetune_aligned/faced_global_attn.log |
+| PhysioNet-MI | completed | cohen_kappa | 0.1980 | 0.5222 | -0.3242 | 12 | 22 (ES@22) | logs/finetune_aligned/physionet_mi_global_attn.log |
+| ISRUC | completed | cohen_kappa | 0.7204 | 0.7442 | -0.0238 | 13 | 23 (ES@23) | logs/finetune_aligned/isruc_global_attn.log |
+| Mumtaz2016 | completed | auroc | 0.9977 | 0.9921 | +0.0056 | 6 | 16 (ES@16) | logs/finetune_aligned/mumtaz2016_global_attn.log |
+| MentalArithmetic | completed | auroc | 0.7158 | 0.7905 | -0.0747 | 11 | 21 (ES@21) | logs/finetune_aligned/mentalarithmetic_global_attn.log |
+| TUEV | completed | cohen_kappa | 0.6758 | 0.6772 | -0.0014 | 7 | 17 (ES@17) | logs/finetune_aligned/tuev_global_attn.log |
+| TUAB | completed | auroc | 0.8779 | 0.9227 | -0.0448 | 9 | 19 (ES@19) | logs/finetune_aligned/tuab_global_attn.log |
+| CHB-MIT | completed | auroc | 0.9211 | 0.8892 | +0.0319 | 7 | 17 (ES@17) | logs/finetune_aligned/chb_mit_global_attn.log |

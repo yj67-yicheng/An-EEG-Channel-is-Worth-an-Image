@@ -1,0 +1,225 @@
+% COMP 576 Final Project Proposal
+% Built on the official NeurIPS 2026 template (neurips_2026.tex / neurips_2026.sty,
+% https://www.overleaf.com/latex/templates/formatting-instructions-for-neurips-2026/bjdwqfdkyftc).
+% Requires neurips_2026.sty and fig_arch.png in the same folder.
+\documentclass{article}
+
+% if you need to pass options to natbib, use, e.g.:
+\PassOptionsToPackage{numbers, compress}{natbib}
+% before loading neurips_2026
+
+% "preprint" option: non-anonymous version with author names (used here for a course proposal).
+% For an anonymous submission use \usepackage{neurips_2026}; see the template for track options.
+\usepackage[preprint]{neurips_2026}
+
+\usepackage[utf8]{inputenc} % allow utf-8 input
+\usepackage[T1]{fontenc}    % use 8-bit T1 fonts
+\usepackage{hyperref}       % hyperlinks
+\usepackage{url}            % simple URL typesetting
+\usepackage{booktabs}       % professional-quality tables
+\usepackage{amsfonts}       % blackboard math symbols
+\usepackage{nicefrac}       % compact symbols for 1/2, etc.
+\usepackage{microtype}      % microtypography
+\usepackage{xcolor}         % colors
+% --- additions for this proposal ---
+\usepackage{graphicx}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{amsmath}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+
+\title{Global Cross-Channel Attention on Signal-Heatmap Masked Autoencoders for EEG Foundation Models}
+
+\author{%
+  Yicheng Jin\thanks{Individual project. COMP 576 Final Project Proposal, Rice University, Fall 2026.} \\
+  Rice University\\
+  Houston, TX \\
+  \texttt{yj67@rice.edu} \\
+}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+EEG foundation models are usually built from scratch with EEG-specific tokenizers. I ask whether an
+off-the-shelf image masked autoencoder (ViT-B/16 MAE) can become a strong EEG foundation model with
+one small addition for what images lack: multiple channels. Each EEG channel is rendered as a heatmap
+image and encoded by a shared MAE encoder; a \emph{global cross-channel attention} stack then lets
+channels exchange information while keeping the MAE token layout. I will pretrain this backbone on 20\%
+of the Temple University EEG Corpus (TUEG), fine-tune it on nine CBraMod benchmark tasks, and evaluate it
+in three regimes: full-data fine-tuning, parameter-efficient (LoRA) adaptation, and few-shot fine-tuning
+with 1\%, 5\% and 10\% of the labels, comparing against published CBraMod results.
+\end{abstract}
+
+% =====================================================================
+\section{Background and Motivation}
+
+\textbf{Problem.} EEG records brain activity from 16--64 scalp electrodes and supports sleep staging,
+seizure detection, disorder diagnosis and brain--computer interfaces. Labels are scarce and expensive,
+and signals vary across people, devices and electrode layouts, so a model pretrained on large unlabeled
+EEG that adapts with few labels would make these applications cheaper. My question: \emph{how should a
+pretrained vision-style MAE combine information across EEG channels, and does that give a better
+general-purpose EEG representation?}
+
+\textbf{Prior work and gap.} BIOT~\cite{biot}, LaBraM~\cite{labram} and CBraMod~\cite{cbramod} pretrain
+EEG-specific transformers on TUEG~\cite{tueg}; they do not build on image MAEs~\cite{mae} or pretrained
+vision transformers~\cite{vit}. VisionTS~\cite{visionts} shows a vision MAE can model a single time series
+rendered as a heatmap, but a single series ignores the spatial structure of EEG, and encoding channels
+independently prevents interaction before the head. I am not aware of an EEG foundation model that
+combines a heatmap MAE with channel-level attention preserving the MAE token layout, so the problem is open.
+
+\textbf{Why it matters.} If an image MAE plus a light cross-channel module is competitive, EEG research
+can reuse vision checkpoints and training recipes, and one model handles any electrode count (up to 128,
+via channel embeddings). The attention matrix is over channels only, $O(C^2)$ per head instead of
+$O((C\cdot N)^2)$ for full token attention ($N=197$ tokens), i.e.\ $197^2$ times fewer entries.
+
+% =====================================================================
+\section{Proposed Experimentation and Implementation}
+
+\subsection{Datasets}
+\textbf{Pretraining.} TUEG~\cite{tueg}, 69,652 clinical recordings, free after a Temple University
+data-use agreement. I follow CBraMod preprocessing (19 channels, 0.3--75\,Hz band-pass, 60\,Hz notch,
+200\,Hz, 30\,s samples, reject $|x|>100\,\mu$V, scale by 1/100) on the first 20\% of TUEG with a
+recording-grouped 15\%/5\% train/validation split, stored as offline LMDB plus a heatmap cache.
+
+\textbf{Downstream.} Nine public tasks (Table~\ref{tab:targets}): FACED (emotion), PhysioNet-MI (motor
+imagery), ISRUC (sleep), CHB-MIT (seizure), BCIC2020-3 (imagined speech), Mumtaz2016 (depression),
+MentalArithmetic (stress), TUEV (event type) and TUAB (abnormal EEG). Metrics are Cohen's $\kappa$ for
+multiclass and AUROC for binary tasks.
+
+\subsection{Design Requirements}
+(R1) One set of weights for any channel count; (R2) keep the MAE token layout so the MAE decoder and loss
+are reused; (R3) trainable on 4--8 GPUs at ViT-B scale; (R4) MAE-paper recipes (AdamW, mask ratio 0.75,
+lr scaled by batch/256, layer decay 0.65) so differences come from the architecture; (R5) comparable to
+published CBraMod, BIOT and LaBraM numbers.
+
+\subsection{Architecture}
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=\textwidth]{fig_arch.png}
+  \caption{Proposed pipeline with tensor shapes ($B$: batch, $C$: channels). Only the shaded
+  cross-channel attention module differs from a channel-independent image MAE.}
+  \label{fig:arch}
+\end{figure}
+
+A channel's 30\,s signal is reshaped into rows of 100 samples, resized to $224\times224$ and encoded by
+a shared ViT-B/16 MAE initialized from the ImageNet MAE checkpoint (Figure~\ref{fig:arch}). Token
+embeddings $(B, C, 197, 768)$ pass through two pre-norm residual blocks: a learned channel embedding is
+added; queries and keys come from the mean patch token of each channel, giving a $C\times C$ attention
+matrix per head (12 heads); values are all 197 tokens, mixed by the same matrix; an MLP follows.
+Pretraining masks 75\% of patches per channel and reconstructs them with the MAE decoder. Fine-tuning
+trains block MLP/norm layers, the attention stack and a head (71.0M of 126.2M parameters).
+
+\subsection{Experimental Plan}
+Table~\ref{tab:targets} gives the CBraMod comparison targets; Table~\ref{tab:plan} lists the six stages
+of the plan and their measures of success.
+
+\begin{table}[h]
+  \centering
+  \caption{Comparison targets: published CBraMod~\cite{cbramod} test results on the nine downstream
+  tasks (higher is better). Stress = MentalArithmetic; BCIC = BCIC2020-3.}
+  \label{tab:targets}
+  \footnotesize
+  \setlength{\tabcolsep}{3pt}
+  \begin{tabular}{l*{9}{c}}
+    \toprule
+    \textbf{Task} & \textbf{FACED} & \textbf{Physio-MI} & \textbf{ISRUC} & \textbf{TUEV} & \textbf{BCIC}
+      & \textbf{Mumtaz} & \textbf{Stress} & \textbf{CHB-MIT} & \textbf{TUAB} \\
+    \midrule
+    \textbf{Domain}  & Emotion & Motor & Sleep & Events & Speech & Depress. & Stress & Seizure & Abnorm. \\
+    \textbf{Metric}  & $\kappa$ & $\kappa$ & $\kappa$ & $\kappa$ & $\kappa$ & AUROC & AUROC & AUROC & AUROC \\
+    \textbf{CBraMod} & 0.504 & 0.522 & 0.744 & 0.677 & 0.422 & 0.992 & 0.790 & 0.889 & 0.923 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{table}[h]
+  \centering
+  \caption{Project plan and measure of success per stage.}
+  \label{tab:plan}
+  \footnotesize
+  \begin{tabularx}{\textwidth}{L{0.9in}YY}
+    \toprule
+    \textbf{Stage} & \textbf{Work} & \textbf{Measure of success} \\
+    \midrule
+    1. Data pipeline & Build the TUEG pretraining split and the nine downstream sets with CBraMod
+      preprocessing; render and cache channel heatmaps.
+      & Sample counts and splits match CBraMod; heatmap cache loads at training speed. \\[2pt]
+    2. Pretraining & Pretrain the \emph{global\_attn} MAE on 20\% TUEG for 50 epochs (mask ratio 0.75);
+      select the checkpoint by validation loss.
+      & Validation reconstruction loss converges far below 1.0 (the normalized-target mean predictor)
+      without a train/validation gap. \\[2pt]
+    3. Full fine-tuning & Fine-tune on all nine tasks (block MLP/norm layers, attention stack, head),
+      early stopping on validation.
+      & Matches or exceeds CBraMod on a subset of tasks; every gap $>0.02$ is analyzed in stage 6. \\[2pt]
+    4. LoRA variant & Pretrain and fine-tune with LoRA adapters (rank 8) on the encoder MLPs, base
+      weights frozen.
+      & Within 0.02 of stage 3 on most tasks with fewer trainable encoder parameters. \\[2pt]
+    5. Few-shot & Fine-tune with 1\%, 5\% and 10\% of each task's training labels.
+      & Label-efficiency curve per task; identify tasks that keep most of their full-data score at 10\%. \\[2pt]
+    6. Analysis, report & Per-task comparison with CBraMod; diagnose the weakest tasks (e.g.\ longer
+      FACED training); write the report and poster.
+      & A stated reason for each task below CBraMod. \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\subsection{Work Breakdown}
+This is an individual project: I (Yicheng Jin) carry out all six stages, including implementation,
+training runs, analysis, the report and the poster.
+
+% =====================================================================
+\section{Feasibility and Limitations}
+
+\textbf{Endpoint.} The goal is a controlled study of one backbone at ViT-B scale on 20\% of TUEG, not
+full-corpus pretraining: this is a one-person project with limited GPU time, and the subset suffices to
+test the design. I estimate about two days of 4-GPU (A40) time per pretraining run and per nine-task
+fine-tuning pass; few-shot runs are much cheaper.
+
+\textbf{Anticipated challenges and remedies.}
+\begin{itemize}
+  \item \emph{Subject shift on small tasks} (e.g.\ FACED, PhysioNet-MI, MentalArithmetic), where test
+    subjects may differ from validation subjects. Remedy: early stopping on validation, label smoothing,
+    layer-wise lr decay; report the gap honestly.
+  \item \emph{Memory} ($C\times197$ tokens per sample). Remedy: channel micro-batching through the shared
+    encoder, gradient accumulation, mixed precision.
+  \item \emph{Fair comparison}: published baselines use different splits for some tasks. Remedy: use
+    CBraMod's preprocessing and splits and label every borrowed number.
+\end{itemize}
+
+\textbf{Open questions.} (1) Whether pooled-summary attention, blind to \emph{when} channels agree,
+discards useful information; (2) whether resizing 6,000 samples to a $224\times224$ grid loses detail EEG
+tasks need; (3) whether low-rank adaptation is enough to move ImageNet features to EEG heatmaps.
+
+% =====================================================================
+\section{Potential Impact}
+A positive result lets EEG research reuse the vision ecosystem (pretrained weights, recipes,
+interpretability tools) with a light cross-channel module, lowering the barrier for labs without large
+budgets; LoRA adaptation further lowers the cost of serving many tasks, and the channel-set design
+transfers to other multichannel signals (ECG, EMG, MEG) and new electrode layouts. A negative result is
+also useful: it shows when a purpose-built spatial-temporal design is necessary. Better label-efficient
+EEG models can speed up seizure screening, sleep scoring and neuro-rehabilitation interfaces.
+
+% =====================================================================
+{\small
+\begin{thebibliography}{9}
+\bibitem{mae} K.~He, X.~Chen, S.~Xie, Y.~Li, P.~Doll\'ar, and R.~Girshick. Masked autoencoders are
+  scalable vision learners. In \emph{CVPR}, 2022.
+\bibitem{vit} A.~Dosovitskiy et al. An image is worth 16x16 words: Transformers for image recognition at
+  scale. In \emph{ICLR}, 2021.
+\bibitem{biot} C.~Yang, M.~B. Westover, and J.~Sun. BIOT: Biosignal transformer for cross-data learning
+  in the wild. In \emph{NeurIPS}, 2023.
+\bibitem{labram} W.~Jiang, L.~Zhao, and B.-L. Lu. Large brain model for learning generic representations
+  with tremendous EEG data in BCI. In \emph{ICLR}, 2024.
+\bibitem{cbramod} J.~Wang et al. CBraMod: A criss-cross brain foundation model for EEG decoding. In
+  \emph{ICLR}, 2025.
+\bibitem{tueg} I.~Obeid and J.~Picone. The Temple University Hospital EEG data corpus. \emph{Frontiers in
+  Neuroscience}, 10:196, 2016.
+\bibitem{visionts} M.~Chen, L.~Shen, Z.~Li, X.~J. Wang, J.~Sun, and C.~Liu. VisionTS: Visual masked
+  autoencoders are free-lunch zero-shot time series forecasters. \emph{arXiv:2408.17253}, 2024.
+\end{thebibliography}
+}
+
+\end{document}

@@ -1,0 +1,11 @@
+All Downstream Fine-Tuning (global_attn)
+Started: 2026-06-11T21:58:47Z
+Finished: 2026-06-12T00:47:49Z
+CUDA_VISIBLE_DEVICES: 0,1,2,3
+Early stopping: patience=10, min_delta=0.001
+
+Comparison note: CBraMod paper values are full fine-tuning results. These runs use the MAE heatmap downstream model where we train MAE encoder block MLP/norm layers, final MAE encoder norm, all global attention, and classifier.
+
+| Task | Status | Metric | Ours test | CBraMod paper | Difference | Best epoch | Epochs | Log |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| FACED | completed | cohen_kappa | 0.2818 | 0.5041 | -0.2223 | 70 | 80 (ES@80) | logs/finetune_faced_e100/faced_global_attn.log |

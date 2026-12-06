@@ -1,0 +1,250 @@
+% COMP 576 final report -- IEEE conference format (IEEEtran).
+% Compile with pdfLaTeX (e.g. Overleaf): final_report.tex + figs/*.png
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage{cite}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+
+% ---------------------------------------------------------------------------
+% TODO before submission: replace with the public GitHub repository URL.
+\newcommand{\codeurl}{\url{https://github.com/yj67-yicheng/An-EGG-Channel-is-Worth-an-Image}}
+% ---------------------------------------------------------------------------
+
+\begin{document}
+
+\title{An EEG Channel Is Worth an Image: Global Cross-Channel Attention for Heatmap Masked Autoencoders}
+
+\author{\IEEEauthorblockN{Yicheng Jin}
+\IEEEauthorblockA{Rice University\\Houston, USA}}
+
+\maketitle
+
+% =========================================================================
+\begin{abstract}
+Electroencephalography (EEG) measures brain activity with electrodes on the scalp and is used to detect seizures, stage sleep and diagnose disorders, but expert labels are scarce. Current EEG foundation models are purpose-built networks trained from scratch. This project asks whether a network pretrained on ordinary photographs can be reused instead. Each electrode's 30-second signal is folded into a $224\times224$ grayscale image and encoded by a shared ImageNet-pretrained masked autoencoder (ViT-B/16 MAE); a small global cross-channel attention module, the only new component, lets electrodes exchange information without changing the MAE's token layout. I pretrain this backbone on 20\% of the Temple University Hospital EEG Corpus (about 1{,}400 hours) and fine-tune it on eight public benchmarks. With full labels it matches or beats the published CBraMod foundation model on four of eight tasks (sleep staging, clinical event typing, depression and seizure detection), and a LoRA variant keeps the same average score with 4.7$\times$ fewer trainable weights. With 5\% of labels, three clinical tasks keep $\geq$99\% of their full-data score, while emotion recognition and motor imagery remain the main weaknesses.
+\end{abstract}
+
+\begin{IEEEkeywords}
+EEG, foundation model, masked autoencoder, vision transformer, cross-channel attention, LoRA, few-shot learning
+\end{IEEEkeywords}
+
+% =========================================================================
+\section{Background and Motivation}
+
+\subsection{Problem}
+EEG records voltage fluctuations from 6 to 64 electrodes (\emph{channels}) placed on the scalp, sampled hundreds of times per second. It is cheap, portable and non-invasive, and it underpins sleep scoring, epilepsy monitoring, depression screening and brain--computer interfaces (BCIs). Each application, however, needs labels that only trained clinicians can provide: a single overnight sleep study takes an expert hours to score. Signals also vary across people, recording devices and electrode layouts, so a classifier trained on one dataset rarely transfers to another. A \emph{foundation model}, a network pretrained once on large amounts of unlabeled EEG and then adapted to each task with few labels, would make these applications cheaper. The question this project studies is: \emph{can an image model pretrained on photographs serve as such a foundation model, if it is given a mechanism for combining information across EEG channels?}
+
+\subsection{Prior work and the gap}
+Masked autoencoders (MAE) \cite{he2022mae} pretrain a Vision Transformer (ViT) \cite{dosovitskiy2021vit} by hiding 75\% of an image's $16\times16$ patches and reconstructing them; the encoder learns general visual features without labels. EEG foundation models adopt the same self-supervised idea but use EEG-specific architectures trained from scratch on large unlabeled EEG corpora such as the Temple University Hospital EEG Corpus (TUEG) \cite{obeid2016tuh}: BIOT \cite{yang2023biot} tokenizes each channel's spectrum, LaBraM \cite{jiang2024labram} learns a neural codebook over channel patches, and CBraMod \cite{wang2025cbramod}, the strongest published model on the benchmarks used here, uses criss-cross spatial and temporal attention. None of them reuse pretrained vision weights. VisionTS \cite{chen2025visionts} showed that an ImageNet MAE can forecast a \emph{single} time series once the series is folded into an image, but EEG is multichannel: a seizure or a sleep spindle appears across neighbouring electrodes, and encoding channels independently prevents the model from relating them. To my knowledge, no prior EEG model combines a pretrained image MAE with channel-level attention that preserves the MAE token layout, so it is an open problem whether this route is competitive.
+
+\subsection{Why it matters}
+If an off-the-shelf image MAE plus a light cross-channel module can match purpose-built models, EEG research can reuse the vision ecosystem: public checkpoints, training recipes and parameter-efficient fine-tuning methods such as LoRA \cite{hu2022lora}. One set of weights also handles any electrode count (up to 128 here), and the cross-channel attention costs $O(C^2)$ per head for $C$ channels instead of $O((C N)^2)$ for attention over all $N=197$ tokens of every channel. This is a novel application of deep learning: transferring photo-pretrained representations to clinical brain signals.
+
+\subsection{Data}
+Pretraining uses TUEG \cite{obeid2016tuh}, a public archive of clinical EEG from Temple University Hospital. Downstream evaluation uses the eight public tasks of the CBraMod benchmark (Table~\ref{tab:data}): FACED \cite{chen2023faced} (9-class emotion), PhysioNet-MI \cite{schalk2004bci2000,goldberger2000physionet} (4-class motor imagery), ISRUC \cite{khalighi2016isruc} (5-stage sleep), TUEV \cite{harati2015tuev} (6 clinical event types), Mumtaz2016 \cite{mumtaz2017mdd} (depression), MentalArithmetic \cite{zyma2019stress} (mental stress), CHB-MIT \cite{shoeb2009chbmit} (seizure) and TUAB \cite{lopez2015tuab} (normal vs.\ abnormal EEG). Figure~\ref{fig:heatmap} shows how one TUEG sample is turned into images.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figs/fig1_heatmap.png}
+\caption{From EEG to images, on a real TUEG sample. Left: three of the 19 channels of one 30\,s window (6{,}000 samples at 200\,Hz). Right: channel Fp1 cut into 60 rows of 100 samples (0.5\,s each), stacked and bilinearly resized to $224\times224$. Rhythms become vertical and diagonal texture that an image model can read.}
+\label{fig:heatmap}
+\end{figure}
+
+% =========================================================================
+\section{Experimentation and Model}
+
+\subsection{Datasets and modifications}
+\textbf{Pretraining set.} I follow the CBraMod preprocessing \cite{wang2025cbramod}: 19 channels of the 10--20 system in a fixed order, 0.3--75\,Hz band-pass and 60\,Hz notch filters, resampling to 200\,Hz, non-overlapping 30\,s windows, rejection of windows with any $|x|>100\,\mu$V, and scaling by $1/100$ so values are in units of 100\,$\mu$V. This yields 1{,}109{,}545 windows from 35{,}711 recordings. Because of compute limits (one person, a shared GPU allocation), I pretrain on the first 20\% of windows, split by recording into 15\% training (166{,}845 windows, 5{,}380 recordings, $\approx$1{,}390\,h) and 5\% validation (55{,}064 windows, 1{,}570 recordings). Grouping by recording keeps validation windows from leaking near-duplicates of training windows.
+
+\textbf{Heatmap rendering.} Each channel of a window of length $L$ seconds ($200L$ samples) is reshaped row-major into $2L$ rows of 100 samples and resized to $224\times224$ by bilinear interpolation, then replicated to three color channels to match the ImageNet input (Fig.~\ref{fig:heatmap}). No per-image normalization is applied, so absolute amplitude is preserved. A 30\,s window gives 60 rows; a 4\,s PhysioNet-MI trial gives only 8 rows, which are stretched vertically.
+
+\textbf{Downstream sets.} I use the CBraMod splits and preprocessing for every task (Table~\ref{tab:data}); splits are by subject or recording, so test subjects are unseen. No data augmentation is used anywhere. For the few-shot experiments I build class-stratified subsets of each training set containing 5\% and 10\% of the windows (random seed 42, nested so that 5\%\,$\subset$\,10\%); validation and test sets are unchanged.
+
+\begin{table}[t]
+\caption{Downstream tasks (CBraMod benchmark splits). Window counts are train/validation/test. $\kappa$: Cohen's kappa.}
+\label{tab:data}
+\centering
+\setlength{\tabcolsep}{3pt}
+\footnotesize
+\begin{tabular}{@{}lrrrrl@{}}
+\toprule
+Task (domain) & Ch. & Cls. & Win. & Train/val/test & Metric \\
+\midrule
+FACED (emotion) & 32 & 9 & 10\,s & 6720/1680/1932 & $\kappa$ \\
+PhysioNet-MI (motor im.) & 64 & 4 & 4\,s & 6300/1734/1804 & $\kappa$ \\
+ISRUC (sleep) & 6 & 5 & 30\,s & 71936/9438/8813 & $\kappa$ \\
+TUEV (clin.\ events) & 16 & 6 & 5\,s & 68445/15487/29421 & $\kappa$ \\
+Mumtaz2016 (depress.) & 19 & 2 & 5\,s & 4652/1043/1448 & AUROC \\
+MentalArith.\ (stress) & 20 & 2 & 5\,s & 1460/212/230 & AUROC \\
+CHB-MIT (seizure) & 16 & 2 & 10\,s & 333541/23652/10573 & AUROC \\
+TUAB (abnormal) & 16 & 2 & 10\,s & 297798/74712/36945 & AUROC \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.92\textwidth]{figs/fig2_global_attn.png}
+\caption{Global cross-channel attention backbone (schematic; actual inputs are the grayscale heatmaps of Fig.~\ref{fig:heatmap}). A shared ViT-B/16 MAE encodes each channel image into 197 tokens (196 patches + CLS). Each channel's mean patch token gives one query and one key, so attention is a $C\times C$ matrix per head; the values are all 197 tokens, so every token is updated and the MAE token layout is preserved. During pretraining the MAE decoder reconstructs masked patches from the updated tokens; during fine-tuning a linear head classifies the pooled tokens.}
+\label{fig:arch}
+\end{figure*}
+
+\subsection{Model}
+\textbf{Encoder.} A ViT-B/16 MAE encoder (12 layers, width 768, 86M parameters) initialized from the public ImageNet MAE checkpoint \cite{he2022mae} is shared across channels. For a batch of $B$ windows with $C$ channels it outputs token embeddings $X\in\mathbb{R}^{B\times C\times 197\times 768}$.
+
+\textbf{Global cross-channel attention.} Two pre-norm residual blocks follow the encoder (Fig.~\ref{fig:arch}). A learned channel embedding $E\in\mathbb{R}^{128\times768}$ (one row per channel position, up to 128) is added first. In each block, let $\bar{x}_c$ be the mean of channel $c$'s 196 patch tokens (CLS excluded). With 12 heads, head $h$ computes
+\begin{equation}
+A^{(h)}=\mathrm{softmax}\!\left(\frac{(\bar{X}W_Q^{(h)})(\bar{X}W_K^{(h)})^\top}{\sqrt{64}}\right)\in\mathbb{R}^{C\times C},
+\end{equation}
+and every token $t$ of channel $i$ is updated as $\sum_j A^{(h)}_{ij}\, x_{j,t}W_V^{(h)}$, followed by an output projection and an MLP (ratio 4). Queries and keys are per channel, so the attention matrix has $C^2$ entries per head rather than $(197C)^2$, i.e.\ $197^2\approx 3.9\times10^4$ times fewer; values are per token, so the output keeps the shape $(B,C,197,768)$ and the MAE decoder and loss are reused unchanged. The design asks one question per pair of channels, ``how much should channel $i$ borrow from channel $j$?'', and answers it once for all tokens.
+
+\textbf{Pretraining objective.} Each channel image has 75\% of its patches masked, independently per channel; the encoder sees the 49 visible patches plus CLS, the cross-channel blocks mix these 50 tokens across channels (queries and keys from the mean of the 49 visible patch tokens), and the ImageNet MAE decoder reconstructs the masked patches. The loss is mean squared error on per-patch normalized pixels (\texttt{norm\_pix\_loss}). Under this normalization, predicting each patch's mean gives a loss of 1.0, which serves as a ``trivial solution'' reference. Because masks differ across channels, the $t$-th visible token of two channels usually comes from different image positions; tokens carry positional embeddings, but this differs from fine-tuning, where all 197 tokens are position-aligned across channels.
+
+\textbf{Fine-tuning head.} The patch tokens of each channel are averaged, the $C$ channel vectors are concatenated, and one linear layer produces the logits (or one logit for binary tasks).
+
+\subsection{Training recipes}
+I keep the MAE paper's recipes so that differences come from the architecture. Pretraining: AdamW \cite{loshchilov2019adamw} ($\beta=(0.9,0.95)$, weight decay 0.05), effective batch 512 windows, learning rate $=\mathrm{blr}\times 512/256$ with base rate $\mathrm{blr}=1.5\times10^{-4}$ (peak $3\times10^{-4}$), 5 warm-up epochs, cosine decay, 50 epochs; the checkpoint with the lowest validation loss is kept. Fine-tuning: AdamW, weight decay 0.05, base rate $5\times10^{-4}$ (peak $2.5\times10^{-4}$ at effective batch 128), layer-wise learning-rate decay 0.65, 5 warm-up epochs, cosine decay to $10^{-6}$, drop path 0.1, dropout 0.1, label smoothing 0.1, mixed precision, at most 50 epochs with early stopping (patience 10) on the validation metric; the test score is reported for the best validation epoch. All fine-tuning uses 4 GPUs and seed 3407.
+
+\textbf{Which weights are trained.} The default (\emph{partial}) mode trains the MLP and LayerNorm weights of every encoder block, the final encoder norm, the full cross-channel stack and the head, while the encoder's self-attention weights stay frozen at their pretrained values: 71.0M of 126.2M parameters (for ISRUC). The \emph{LoRA} variant inserts rank-8 adapters ($\alpha=16$) into the encoder MLPs, pretrains them on TUEG, and at fine-tuning time trains only the adapters, norms, cross-channel stack and head: 15.1M trainable parameters, 4.7$\times$ fewer.
+
+\subsection{Experiments tried}
+Table~\ref{tab:exp} lists every experiment run on this backbone, including the failures.
+
+\begin{table*}[t]
+\caption{All experiments run on the global cross-channel attention backbone, in chronological order.}
+\label{tab:exp}
+\centering
+\footnotesize
+\begin{tabular}{@{}p{0.27\textwidth}p{0.07\textwidth}p{0.58\textwidth}@{}}
+\toprule
+Experiment & Outcome & What happened \\
+\midrule
+E1. MAE pretraining, peak LR $2.4\times10^{-3}$ (two attempts) & failed & Training loss fell from 1.13 to 0.997 in one epoch and validation loss stayed at 0.997--0.999 through 12 epochs: the model collapsed to predicting each patch's mean. \\
+E2. MAE pretraining, peak LR $3\times10^{-4}$ (8$\times$ lower), 50 epochs & worked & Loss passed below 0.98 in the first epoch and converged to 0.161 (train) / 0.161 (validation) with no gap; about 19\,h wall-clock (Fig.~\ref{fig:pretrain}). \\
+E3. Full-label fine-tuning, partial mode, 8 tasks & worked & Matches or beats CBraMod on 4 of 8 tasks (Table~\ref{tab:results}). Clear gaps on FACED and PhysioNet-MI; smaller gaps on MentalArithmetic and TUAB. \\
+E4. LoRA pretraining + LoRA fine-tuning & mixed & Pretraining converged to validation loss 0.179 (vs.\ 0.161). Fine-tuning is within 0.02 of E3, or better, on 5 of 8 tasks; mean change $-0.002$ with 4.7$\times$ fewer trainable weights. Better on FACED (+0.074), worse on TUEV, Mumtaz2016 and MentalArithmetic. \\
+E5. FACED fine-tuning for 100 epochs instead of 50 & failed & Early stopping at epoch 80; $\kappa$ rose only from 0.270 to 0.282, so the FACED gap is not caused by too short training. \\
+E6. Few-shot fine-tuning with 5\% and 10\% of training labels, 8 tasks & mixed & Same recipe as E3 (early-stopping threshold 0 instead of 0.001). Clinical tasks keep most of their full-label score; FACED and PhysioNet-MI collapse (Fig.~\ref{fig:fewshot}). \\
+E7. Few-shot fine-tuning with 1\% of labels & excluded & Runs were made with an earlier version of the subset files (before the class-stratified, nested subsets were rebuilt) and a per-epoch learning-rate schedule, and their result files do not record the pretrained checkpoint. Because they are not comparable with E3 and E6, they are not reported. \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figs/fig3_pretrain.png}
+\caption{Validation reconstruction loss during pretraining on 20\% of TUEG. A loss of 1.0 equals predicting each patch's mean. At peak learning rate $2.4\times10^{-3}$ the model stalls at this trivial solution (E1); 8$\times$ lower converges to 0.161 (E2). The LoRA variant converges to 0.179 (E4).}
+\label{fig:pretrain}
+\end{figure}
+
+\textbf{The pretraining failure (E1).} The first configuration used a peak learning rate of $2.4\times10^{-3}$, the MAE paper's peak rate for its batch of 4096, at our much smaller effective batch. The loss dropped to 0.997 within the first epoch, exactly the patch-mean level, and stayed flat even as warm-up continued to raise the learning rate (Fig.~\ref{fig:pretrain}). A loss pinned at the trivial solution while the learning rate is still rising indicates the optimizer pushed the network into a collapsed state from which it cannot learn structure. The data were not the cause: the same data trained normally once the peak rate was reduced 8$\times$ (E2): validation loss fell below 0.98 in the first epoch and reached 0.31 by epoch 11. The lesson is that the pretrained ImageNet weights are fragile when the input distribution shifts from photos to heatmaps; a gentle learning rate preserves them long enough for the decoder and cross-channel module to adapt.
+
+\textbf{Diagnosing the weak tasks.} The proposal required a stated reason for every task below CBraMod. Fig.~\ref{fig:dynamics} shows the fine-tuning curves for the four such tasks, and Section~\ref{sec:results} interprets them.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.95\textwidth]{figs/fig6_dynamics.png}
+\caption{Fine-tuning dynamics (E3) for the four tasks below CBraMod. Top: training loss; bottom: validation score with the selected epoch and its test score. FACED fits its training set (loss 0.53, close to the $\approx$0.48 minimum allowed by label smoothing) while validation $\kappa$ plateaus near 0.29. MentalArithmetic's validation AUROC (0.92) far exceeds its test AUROC (0.76). TUAB peaks at epoch 2 and then declines as training loss keeps falling.}
+\label{fig:dynamics}
+\end{figure*}
+
+% =========================================================================
+\section{Results}
+\label{sec:results}
+
+\begin{table*}[t]
+\caption{Test results. BIOT, LaBraM and CBraMod are the published numbers reported in the CBraMod paper \cite{wang2025cbramod}; ``Ours'' are single runs (seed 3407). Bold: best full-label result per task. Higher is better.}
+\label{tab:results}
+\centering
+\footnotesize
+\begin{tabular}{@{}llccc|cc|cc@{}}
+\toprule
+ & & \multicolumn{3}{c|}{Published (100\% labels)} & \multicolumn{2}{c|}{Ours (100\% labels)} & \multicolumn{2}{c}{Ours, partial mode} \\
+Task & Metric & BIOT \cite{yang2023biot} & LaBraM \cite{jiang2024labram} & CBraMod \cite{wang2025cbramod} & Partial (E3) & LoRA (E4) & 5\% labels & 10\% labels \\
+\midrule
+FACED & $\kappa$ & 0.448 & 0.470 & \textbf{0.504} & 0.270 & 0.345 & 0.030 & 0.048 \\
+PhysioNet-MI & $\kappa$ & 0.488 & 0.491 & \textbf{0.522} & 0.472 & 0.488 & 0.181 & 0.198 \\
+ISRUC & $\kappa$ & 0.719 & 0.723 & 0.744 & \textbf{0.760} & 0.749 & 0.720 & 0.720 \\
+TUEV & $\kappa$ & 0.527 & 0.664 & 0.677 & \textbf{0.731} & 0.690 & 0.603 & 0.676 \\
+Mumtaz2016 & AUROC & 0.976 & 0.978 & 0.992 & \textbf{0.998} & 0.974 & 0.996 & 0.998 \\
+MentalArith. & AUROC & 0.754 & 0.772 & \textbf{0.791} & 0.759 & 0.710 & 0.655 & 0.716 \\
+CHB-MIT & AUROC & 0.876 & 0.868 & 0.889 & 0.986 & \textbf{0.994} & 0.985 & 0.921 \\
+TUAB & AUROC & 0.882 & 0.902 & \textbf{0.923} & 0.871 & 0.884 & 0.884 & 0.878 \\
+\midrule
+\multicolumn{2}{@{}l}{Tasks where E3 $\geq$ baseline} & 5/8 & 4/8 & 4/8 & -- & -- & & \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figs/fig4_full.png}
+\caption{Full-label test scores vs.\ published CBraMod \cite{wang2025cbramod}. $\star$: our partial fine-tuning $\geq$ CBraMod. Strong on sleep and clinical tasks; weak on emotion (FACED) and motor imagery (PhysioNet-MI). AUROC axes start at 0.5 (chance).}
+\label{fig:full}
+\end{figure}
+
+\subsection{Full-label fine-tuning}
+Table~\ref{tab:results} and Fig.~\ref{fig:full} compare our backbone with three published EEG foundation models. With partial fine-tuning (E3) it matches or exceeds CBraMod on ISRUC (+0.016 $\kappa$), TUEV (+0.054 $\kappa$), Mumtaz2016 (+0.006 AUROC) and CHB-MIT (+0.096 AUROC), exceeds BIOT on 5 of 8 tasks and LaBraM on 4 of 8. The novelty is that these numbers come from a photo-pretrained image MAE with only two added attention blocks and a linear head, pretrained on only 20\% of TUEG. The tasks where it wins are clinical and sleep tasks, whose discriminative patterns (spike-and-wave discharges, slowing, sleep spindles, K-complexes) are visible as texture in the heatmap of a single channel and are shared across nearby channels.
+
+\textbf{Reasons for the four gaps.} Fig.~\ref{fig:dynamics} separates three failure modes.
+\emph{FACED} ($-0.234$): the training loss reaches 0.53, close to the $\approx$0.48 floor implied by label smoothing over 9 classes, while validation $\kappa$ stays near 0.29 from epoch 19 onwards; per-class test recall is uniformly low (0.26--0.44), so the errors are not one confusable pair of emotions. The model memorizes training subjects rather than learning emotion features that transfer to new ones, and training twice as long (E5) changes little. \emph{PhysioNet-MI} ($-0.051$): validation peaks at epoch 8 while training loss keeps falling, and test recall is similar for all four imagery classes (0.59--0.62). Motor imagery is decoded from small, lateralized power changes over the left versus right motor cortex; the pooled channel summary used for queries and keys may average these away, and a 4\,s trial gives only 8 heatmap rows, so each row is stretched 28$\times$. These are hypotheses: TUEV and Mumtaz2016 also use short windows yet perform well. \emph{MentalArithmetic} ($-0.031$): validation AUROC is 0.92 but test AUROC is 0.76. The test set has only 4 subjects and 230 windows, so the gap reflects subject shift and small-sample variance more than model capacity. \emph{TUAB} ($-0.052$): validation AUROC peaks at epoch 2 (0.902) and then drifts down as training loss falls from 0.44 to 0.02. TUAB contains many correlated 10\,s windows from the same recordings, so the model overfits within a few epochs; a lower learning rate or fewer trainable layers would likely help.
+
+\textbf{LoRA (E4).} Training 4.7$\times$ fewer weights changes the mean score by only $-0.002$. LoRA helps where full fine-tuning overfits (FACED +0.074, PhysioNet-MI +0.016, TUAB +0.013) and hurts where the frozen MLP weights limit adaptation (TUEV $-0.041$, MentalArithmetic $-0.049$). For serving many tasks, LoRA makes each task's adapter small while keeping one shared backbone.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figs/fig5_fewshot.png}
+\caption{Label efficiency (E6): test score with 5\%, 10\% and 100\% of training labels (partial fine-tuning); dashed line: CBraMod with 100\% labels. With 5\% of labels, Mumtaz2016, CHB-MIT and TUAB keep $\geq$99\% of their full-label AUROC; FACED falls to $\kappa=0.03$ and PhysioNet-MI to 0.18.}
+\label{fig:fewshot}
+\end{figure}
+
+\subsection{Few-shot fine-tuning}
+Fig.~\ref{fig:fewshot} shows that label efficiency splits the tasks into two groups. With only 5\% of training labels, Mumtaz2016 (0.996), CHB-MIT (0.985) and TUAB (0.884) keep $\geq$99\% of their full-label AUROC and still exceed CBraMod's \emph{full-label} score on Mumtaz2016 and CHB-MIT; ISRUC keeps 95\% of its $\kappa$ and TUEV at 10\% labels (0.676) is level with CBraMod's full-label 0.677. In contrast, FACED drops to $\kappa=0.030$ (near chance) and PhysioNet-MI to 0.181. Two curves are non-monotonic: TUAB at 5\% is slightly above 100\%, and CHB-MIT at 10\% (0.921) is below 5\% (0.985). Both come from single runs, and CHB-MIT's test set contains only 117 seizure windows out of 10{,}573, so its AUROC is sensitive to a few windows; these differences should not be over-interpreted.
+
+% =========================================================================
+\section{Discussion and Conclusion}
+
+\textbf{Consistency with expectations.} The proposal set a success criterion for each stage. Pretraining met its criterion (validation loss converged far below 1.0 with no train/validation gap), but only after the learning-rate failure (E1). Full fine-tuning met ``matches or exceeds CBraMod on a subset of tasks'' (4 of 8). LoRA met ``within 0.02 on most tasks'' (5 of 8). The proposal anticipated subject shift on FACED, PhysioNet-MI and MentalArithmetic as the main risk; three of the four tasks below CBraMod are exactly these, and Fig.~\ref{fig:dynamics} points to subject-level generalization, not optimization, as the limiting factor on FACED and MentalArithmetic. The few-shot experiment identified the tasks that keep most of their score at 10\% labels, as planned, though FACED and PhysioNet-MI collapse rather than degrade gradually. The 1\% regime could not be reported (E7). Of the proposal's open questions, the results bear on two: pooled-summary attention appears adequate for clinical tasks but is the leading suspect for motor imagery, and low-rank adaptation was enough to move ImageNet features to EEG heatmaps (E4). Whether resizing loses detail remains untested.
+
+\textbf{How the model shaped the results.} The image prior and the heatmap representation make the model strong when a task's evidence is a local temporal texture repeated across channels, which is the case for clinical and sleep EEG. The global attention module lets channels share this evidence cheaply, and because it preserves the MAE token layout, pretraining reuses the ImageNet decoder unchanged. The same design is a limitation for tasks whose evidence is a fine \emph{spatial} contrast between specific electrodes (motor imagery) or a subject-specific pattern (emotion): one pooled query and key per channel cannot express ``which part of the signal'' two channels agree on.
+
+\textbf{Implications.} A photo-pretrained MAE with a small cross-channel module is a viable, cheap starting point for clinical EEG models, and its parameter-efficient variant suits settings with many tasks. Purpose-built spatial--temporal designs such as CBraMod remain better for BCI-style and affective tasks.
+
+\textbf{Limitations.} All our numbers are single runs with one seed, compared against published numbers that come from the baselines' own runs; pretraining used 20\% of TUEG; and the analysis of the weak tasks is based on training curves and confusion matrices, not on controlled ablations.
+
+\textbf{Future directions.} (1) Repeat fine-tuning with 3 seeds to obtain confidence intervals. (2) Re-run the 1\% few-shot experiment on the current nested subsets. (3) Replace the pooled query/key with token-level or patch-group attention to test whether motor imagery needs finer spatial interaction. (4) Render short windows without vertical stretching, e.g.\ shorter rows, to test the 8-row hypothesis. (5) Scale pretraining to all of TUEG. (6) Add subject-level normalization or alignment for subject-shifted tasks such as FACED and MentalArithmetic.
+
+% =========================================================================
+\section*{Code Availability}
+All code for preprocessing, pretraining, fine-tuning, few-shot subsets, result reports and figures is available at \codeurl. Model checkpoints and raw data are not included; TUEG, TUEV and TUAB require a free data-use agreement with Temple University, and the other datasets are public.
+
+\section*{Group Member Roles}
+This was an individual project. Yicheng Jin designed the backbone; implemented the data pipeline (TUEG pretraining split, downstream datasets, heatmap rendering and caching, few-shot subsets), the global cross-channel attention module, the LoRA variant and the training scripts; ran all pretraining and fine-tuning experiments on the GPU cluster; diagnosed the failed runs; analyzed the results; and wrote the proposal, the poster and this report.
+
+% =========================================================================
+\begin{thebibliography}{99}
+\bibitem{he2022mae} K. He, X. Chen, S. Xie, Y. Li, P. Doll\'ar, and R. Girshick, ``Masked autoencoders are scalable vision learners,'' in \emph{Proc. CVPR}, 2022, pp. 16000--16009.
+\bibitem{dosovitskiy2021vit} A. Dosovitskiy \emph{et al.}, ``An image is worth 16x16 words: Transformers for image recognition at scale,'' in \emph{Proc. ICLR}, 2021.
+\bibitem{obeid2016tuh} I. Obeid and J. Picone, ``The Temple University Hospital EEG data corpus,'' \emph{Frontiers in Neuroscience}, vol. 10, p. 196, 2016.
+\bibitem{yang2023biot} C. Yang, M. B. Westover, and J. Sun, ``BIOT: Biosignal transformer for cross-data learning in the wild,'' in \emph{Proc. NeurIPS}, 2023.
+\bibitem{jiang2024labram} W.-B. Jiang, L.-M. Zhao, and B.-L. Lu, ``Large brain model for learning generic representations with tremendous EEG data in BCI,'' in \emph{Proc. ICLR}, 2024.
+\bibitem{wang2025cbramod} J. Wang, S. Zhao, Z. Luo, Y. Zhou, H. Jiang, S. Li, T. Li, and G. Pan, ``CBraMod: A criss-cross brain foundation model for EEG decoding,'' in \emph{Proc. ICLR}, 2025.
+\bibitem{chen2025visionts} M. Chen, L. Shen, Z. Li, X. J. Wang, J. Sun, and C. Liu, ``VisionTS: Visual masked autoencoders are free-lunch zero-shot time series forecasters,'' in \emph{Proc. ICML}, 2025.
+\bibitem{hu2022lora} E. J. Hu \emph{et al.}, ``LoRA: Low-rank adaptation of large language models,'' in \emph{Proc. ICLR}, 2022.
+\bibitem{loshchilov2019adamw} I. Loshchilov and F. Hutter, ``Decoupled weight decay regularization,'' in \emph{Proc. ICLR}, 2019.
+\bibitem{chen2023faced} J. Chen \emph{et al.}, ``A large finer-grained affective computing EEG dataset,'' \emph{Scientific Data}, vol. 10, p. 740, 2023.
+\bibitem{schalk2004bci2000} G. Schalk, D. J. McFarland, T. Hinterberger, N. Birbaumer, and J. R. Wolpaw, ``BCI2000: A general-purpose brain-computer interface (BCI) system,'' \emph{IEEE Trans. Biomed. Eng.}, vol. 51, no. 6, pp. 1034--1043, 2004.
+\bibitem{goldberger2000physionet} A. L. Goldberger \emph{et al.}, ``PhysioBank, PhysioToolkit, and PhysioNet: Components of a new research resource for complex physiologic signals,'' \emph{Circulation}, vol. 101, no. 23, pp. e215--e220, 2000.
+\bibitem{khalighi2016isruc} S. Khalighi, T. Sousa, J. M. Santos, and U. Nunes, ``ISRUC-Sleep: A comprehensive public dataset for sleep researchers,'' \emph{Computer Methods and Programs in Biomedicine}, vol. 124, pp. 180--192, 2016.
+\bibitem{harati2015tuev} A. Harati, M. Golmohammadi, S. Lopez, I. Obeid, and J. Picone, ``Improved EEG event classification using differential energy,'' in \emph{Proc. IEEE Signal Processing in Medicine and Biology Symp. (SPMB)}, 2015.
+\bibitem{mumtaz2017mdd} W. Mumtaz, L. Xia, S. S. A. Ali, M. A. M. Yasin, M. Hussain, and A. S. Malik, ``Electroencephalogram (EEG)-based computer-aided technique to diagnose major depressive disorder (MDD),'' \emph{Biomedical Signal Processing and Control}, vol. 31, pp. 108--115, 2017.
+\bibitem{zyma2019stress} I. Zyma \emph{et al.}, ``Electroencephalograms during mental arithmetic task performance,'' \emph{Data}, vol. 4, no. 1, p. 14, 2019.
+\bibitem{shoeb2009chbmit} A. H. Shoeb, ``Application of machine learning to epileptic seizure onset detection and treatment,'' Ph.D. dissertation, Massachusetts Institute of Technology, 2009.
+\bibitem{lopez2015tuab} S. Lopez, G. Suarez, D. Jungreis, I. Obeid, and J. Picone, ``Automated identification of abnormal adult EEGs,'' in \emph{Proc. IEEE Signal Processing in Medicine and Biology Symp. (SPMB)}, 2015.
+\end{thebibliography}
+
+\end{document}

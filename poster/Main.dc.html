@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Global Cross-Channel Attention EEG MAE poster</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+a{color:#1f5fae}a:hover{color:#143f75}
+</style>
+</helmet>
+<div style="width: 4608px; height: 3456px; box-sizing: border-box; background: #ffffff; font-family: Inter, system-ui, sans-serif; color: #1d1f24; display: flex; flex-direction: column">
+
+<header style="height: 400px; box-sizing: border-box; background: {{accent}}; color: #ffffff; padding: 64px 96px; display: flex; flex-direction: column; justify-content: center; gap: 28px">
+<h1 style="margin: 0; font-size: 98px; line-height: 1.1; font-weight: 800; letter-spacing: -1px; text-wrap: balance">An EEG Channel Is Worth an Image:<br>Global Cross-Channel Attention for Heatmap Masked Autoencoders</h1>
+<p style="margin: 0; font-size: 50px; font-weight: 500; color: #dbe6f5">Yicheng Jin  ·  Rice University</p>
+</header>
+
+<main style="flex: 1; box-sizing: border-box; padding: 72px 96px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 80px; font-size: 36px; line-height: 1.4">
+
+<!-- ================= Column 1 ================= -->
+<section style="display: flex; flex-direction: column; gap: 30px; min-width: 0">
+<h2 style="margin: 0; font-size: 62px; line-height: 1.1; color: {{accent}}; border-bottom: 5px solid {{accent}}; padding-bottom: 14px">Abstract</h2>
+<p style="margin: 0; background: #eef3fa; padding: 32px 36px; border-radius: 16px">Brain recordings (EEG) help diagnose seizures and sleep disorders, but labels are scarce. I reuse a network pretrained on photos: each electrode's signal is drawn as an image, and a small <b>global cross-channel attention</b> module lets electrodes share information. Pretrained on hospital EEG, it matches or beats the published CBraMod model on 4 of 8 tasks, and a LoRA version keeps the same average with 4.7× fewer trainable weights.</p>
+
+<h2 style="margin: 12px 0 0; font-size: 62px; line-height: 1.1; color: {{accent}}; border-bottom: 5px solid {{accent}}; padding-bottom: 14px">Background &amp; Motivation</h2>
+<p style="margin: 0"><b>Problem.</b> EEG measures brain activity with 6–64 scalp electrodes (channels). Labels require expert time, and signals vary across people, devices and electrode layouts, so a model pretrained on unlabeled EEG that adapts with few labels would make EEG diagnosis cheaper.</p>
+<p style="margin: 0"><b>Gap.</b> EEG foundation models such as BIOT [3], LaBraM [4] and CBraMod [5] use EEG-specific architectures trained from scratch. VisionTS [7] showed that an image masked autoencoder (MAE) [1] can read one time series drawn as an image, but EEG has many channels that must interact. To my knowledge, no prior model pairs a heatmap MAE with channel-level attention.</p>
+<p style="margin: 0"><b>Why it matters.</b> Reusing vision checkpoints and recipes lowers the cost of EEG models; one set of weights handles any number of channels (up to 128).</p>
+<figure style="margin: 0; display: flex; flex-direction: column; gap: 14px">
+<img src="/_blob/00dc4d770236c7276f639769d8778429" alt="Three EEG channels (Fp1, C3, O1) as 30-second waveforms, and Fp1 drawn as a 224 by 224 grayscale heatmap image" style="width: 100%; height: auto; display: block">
+<figcaption style="font-size: 30px; line-height: 1.35; color: #4a4f5a"><b>Figure 1.</b> A real TUEG sample. Each channel's 6,000 samples are cut into 60 rows of 100 samples (0.5 s), stacked, and resized to a 224×224 image, so the image MAE sees the signal's rhythm as texture.</figcaption>
+</figure>
+<h3 style="margin: 6px 0 0; font-size: 44px; line-height: 1.2">Datasets &amp; modifications</h3>
+<ul style="margin: 0; padding-left: 40px; display: flex; flex-direction: column; gap: 10px">
+<li><b>Pretraining:</b> Temple University Hospital EEG Corpus (TUEG) [6], first 20% of its 30 s windows, split 15% / 5% train / validation by recording.</li>
+<li><b>Downstream:</b> 8 public CBraMod [5] tasks in Fig. 4 (emotion, motor imagery, sleep, clinical events, depression, stress, seizure, abnormal EEG), 6 to 64 channels.</li>
+<li><b>Preprocessing:</b> CBraMod recipe (0.3–75 Hz band-pass, 60 Hz notch, 200 Hz, 30 s windows, ±100 µV rejection), then per-channel heatmap rendering. No data augmentation. Few-shot runs use fixed 5% and 10% label subsets.</li>
+</ul>
+</section>
+
+<!-- ================= Column 2 ================= -->
+<section style="display: flex; flex-direction: column; gap: 30px; min-width: 0">
+<h2 style="margin: 0; font-size: 62px; line-height: 1.1; color: {{accent}}; border-bottom: 5px solid {{accent}}; padding-bottom: 14px">Model</h2>
+<figure style="margin: 0; display: flex; flex-direction: column; gap: 18px">
+<img src="/_blob/5a9b26c9b4807c08871953382fbc6f09" alt="Global attention architecture: per-channel heatmap images pass through a shared MAE encoder; token embeddings are pooled into one query/key vector per channel, self-attention across 19 channels produces updated embeddings, which feed a decoder during pretraining or a detection head during fine-tuning" style="width: 100%; height: auto; display: block">
+<figcaption style="font-size: 30px; line-height: 1.35; color: #4a4f5a"><b>Figure 2.</b> Global cross-channel attention. A shared MAE encodes each channel image; pooled tokens give one query / key per channel, and self-attention across channels updates every token. The decoder is used for pretraining, the detection head for fine-tuning.</figcaption>
+</figure>
+<ul style="margin: 0; padding-left: 40px; display: flex; flex-direction: column; gap: 10px">
+<li><b>Attention:</b> query / key = each channel's mean token (C×C map, 12 heads, 2 blocks); values = all 197 tokens, so the MAE token layout is kept. Cost O(C²), 197² below full token attention.</li>
+<li><b>Channel embedding</b> (up to 128): one model for 6- to 64-channel tasks.</li>
+<li><b>Pretraining:</b> mask 75% of patches per channel; normalized-pixel MAE loss.</li>
+<li><b>Fine-tuning:</b> train encoder MLP / norm layers, the attention stack and a classifier (71.0M of 126.2M weights); LoRA [8] variant: rank-8 adapters on the encoder MLPs (15.1M trainable).</li>
+</ul>
+
+<h2 style="margin: 12px 0 0; font-size: 62px; line-height: 1.1; color: {{accent}}; border-bottom: 5px solid {{accent}}; padding-bottom: 14px">Experiments</h2>
+<div style="display: flex; flex-direction: column; font-size: 32px; line-height: 1.32">
+<div style="display: grid; grid-template-columns: minmax(0, 1.15fr) 190px minmax(0, 1fr); gap: 22px; padding: 14px 0; border-top: 3px solid #1d1f24; border-bottom: 2px solid #1d1f24; font-weight: 700">
+<div>Experiment</div><div>Outcome</div><div>Result</div>
+</div>
+<div style="display: grid; grid-template-columns: minmax(0, 1.15fr) 190px minmax(0, 1fr); gap: 22px; padding: 16px 0; border-bottom: 1px solid #c9ccd3">
+<div>MAE pretraining, peak LR 2.4e-3 (two attempts)</div><div style="font-weight: 700; color: #b42318">✕ failed</div><div>loss stuck at 1.0, the trivial patch-mean solution</div>
+</div>
+<div style="display: grid; grid-template-columns: minmax(0, 1.15fr) 190px minmax(0, 1fr); gap: 22px; padding: 16px 0; border-bottom: 1px solid #c9ccd3">
+<div>MAE pretraining, restarted at 8× lower peak LR (3e-4), 50 epochs</div><div style="font-weight: 700; color: #137333">✓ worked</div><div>validation loss 0.161, no train / validation gap (Fig. 3)</div>
+</div>
+<div style="display: grid; grid-template-columns: minmax(0, 1.15fr) 190px minmax(0, 1fr); gap: 22px; padding: 16px 0; border-bottom: 1px solid #c9ccd3">
+<div>Full-data fine-tuning, 8 tasks</div><div style="font-weight: 700; color: #137333">✓ worked</div><div>≥ CBraMod on 4 of 8 tasks (Fig. 4)</div>
+</div>
+<div style="display: grid; grid-template-columns: minmax(0, 1.15fr) 190px minmax(0, 1fr); gap: 22px; padding: 16px 0; border-bottom: 1px solid #c9ccd3">
+<div>LoRA pretraining + fine-tuning</div><div style="font-weight: 700; color: #9a5b00">~ mixed</div><div>within 0.02 of full fine-tuning (or better) on 5 of 8 tasks; same mean (−0.002) with 4.7× fewer trainable weights</div>
+</div>
+<div style="display: grid; grid-template-columns: minmax(0, 1.15fr) 190px minmax(0, 1fr); gap: 22px; padding: 16px 0; border-bottom: 1px solid #c9ccd3">
+<div>Few-shot fine-tuning, 5% and 10% labels, 8 tasks</div><div style="font-weight: 700; color: #9a5b00">~ mixed</div><div>clinical tasks hold up; FACED and PhysioNet-MI drop sharply (Fig. 5)</div>
+</div>
+<div style="display: grid; grid-template-columns: minmax(0, 1.15fr) 190px minmax(0, 1fr); gap: 22px; padding: 16px 0; border-bottom: 3px solid #1d1f24">
+<div>FACED, 100 epochs instead of 50</div><div style="font-weight: 700; color: #b42318">✕ failed</div><div>κ 0.270 → 0.282; gap to CBraMod remains</div>
+</div>
+</div>
+<figure style="margin: 0; display: flex; flex-direction: column; gap: 14px">
+<img src="/_blob/842396fb8d9499223cd2c9d76f478f79" alt="Validation loss over 50 epochs: the high learning rate run stays at 1.0, the 3e-4 run falls to 0.161, the LoRA run to 0.179" style="width: 100%; height: auto; display: block">
+<figcaption style="font-size: 30px; line-height: 1.35; color: #4a4f5a"><b>Figure 3.</b> Pretraining on 20% of TUEG. Loss 1.0 = predicting each patch's mean.</figcaption>
+</figure>
+</section>
+
+<!-- ================= Column 3 ================= -->
+<section style="display: flex; flex-direction: column; gap: 30px; min-width: 0">
+<h2 style="margin: 0; font-size: 62px; line-height: 1.1; color: {{accent}}; border-bottom: 5px solid {{accent}}; padding-bottom: 14px">Results</h2>
+<p style="margin: 0"><b>Novelty:</b> a photo-pretrained image MAE plus a light cross-channel module reaches EEG-foundation-model accuracy on clinical tasks.</p>
+<figure style="margin: 0; display: flex; flex-direction: column; gap: 14px">
+<img src="/_blob/fbf6e0eeab9af185dfb9382a7eece447" alt="Grouped bars of CBraMod, our partial fine-tune and our LoRA model on eight tasks; ours is at or above CBraMod on ISRUC, TUEV, Mumtaz and CHB-MIT" style="width: 100%; height: auto; display: block">
+<figcaption style="font-size: 30px; line-height: 1.35; color: #4a4f5a"><b>Figure 4.</b> Test scores with 100% of labels vs. published CBraMod [5]. ★ = ours ≥ CBraMod. Strong on sleep and clinical tasks; weak on emotion (FACED) and motor imagery (PhysioNet-MI).</figcaption>
+</figure>
+<figure style="margin: 0; display: flex; flex-direction: column; gap: 14px">
+<img src="/_blob/a4af69253a735d36cd577d219942767a" alt="Small multiples of test score at 5, 10 and 100 percent of labels for eight tasks, with the CBraMod score as a dashed line" style="width: 100%; height: auto; display: block">
+<figcaption style="font-size: 30px; line-height: 1.35; color: #4a4f5a"><b>Figure 5.</b> Label efficiency. With 5% of labels, Mumtaz, CHB-MIT and TUAB keep ≥ 99% of their full-data AUROC; FACED falls to near chance and PhysioNet-MI to κ ≈ 0.2.</figcaption>
+</figure>
+
+<h2 style="margin: 12px 0 0; font-size: 62px; line-height: 1.1; color: {{accent}}; border-bottom: 5px solid {{accent}}; padding-bottom: 14px">Conclusion</h2>
+<ul style="margin: 0; padding-left: 40px; display: flex; flex-direction: column; gap: 10px">
+<li><b>Competitive with a purpose-built EEG model</b> on sleep, clinical-event, depression and seizure tasks.</li>
+<li>It <b>lags on emotion and motor-imagery tasks</b>, which may need fine spatial-temporal patterns that pooled channel summaries discard.</li>
+<li>Pretraining stability hinged on learning rate; LoRA keeps accuracy at a fraction of the trainable weights.</li>
+<li>Caveats: single seed (3407), compared against published numbers; CHB-MIT varies from 0.92 to 0.99 across runs.</li>
+<li><b>By the final report:</b> 1% label results (runs exist, being verified), per-class error analysis of FACED / PhysioNet-MI, code on GitHub.</li>
+</ul>
+
+<h2 style="margin: 12px 0 0; font-size: 50px; line-height: 1.1; color: {{accent}}; border-bottom: 4px solid {{accent}}; padding-bottom: 12px">References</h2>
+<ol style="margin: 0; padding-left: 44px; font-size: 25px; line-height: 1.35; color: #3a3e47; display: flex; flex-direction: column; gap: 4px">
+<li>K. He et al. Masked autoencoders are scalable vision learners. CVPR 2022.</li>
+<li>A. Dosovitskiy et al. An image is worth 16x16 words. ICLR 2021.</li>
+<li>C. Yang, M. B. Westover, J. Sun. BIOT: Biosignal transformer for cross-data learning in the wild. NeurIPS 2023.</li>
+<li>W. Jiang, L. Zhao, B.-L. Lu. Large brain model (LaBraM) for EEG in BCI. ICLR 2024.</li>
+<li>J. Wang et al. CBraMod: A criss-cross brain foundation model for EEG decoding. ICLR 2025.</li>
+<li>I. Obeid, J. Picone. The Temple University Hospital EEG data corpus. Front. Neurosci. 2016.</li>
+<li>M. Chen et al. VisionTS: Visual masked autoencoders are free-lunch zero-shot time series forecasters. arXiv 2024.</li>
+<li>E. J. Hu et al. LoRA: Low-rank adaptation of large language models. ICLR 2022.</li>
+</ol>
+</section>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"accent":{"editor":"color","default":"#00205B","options":["#00205B","#1f5fae","#1d1f24"]},"$preview":{"width":4608,"height":3456}}'>
+class Component extends DCLogic {
+renderVals() {
+return { accent: this.props.accent ?? '#00205B' };
+}
+}
+</script>
+</body>
+</html>

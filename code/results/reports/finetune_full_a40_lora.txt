@@ -1,0 +1,22 @@
+All Downstream Fine-Tuning (global_attn)
+Started: 2026-07-12T17:23:25Z
+Finished: 2026-07-14T05:25:51Z
+CUDA_VISIBLE_DEVICES: 0,1,2,3
+Early stopping: patience=10, min_delta=0.001
+
+Comparison note: CBraMod paper values are full fine-tuning results. These runs use the MAE heatmap downstream model where we train MAE encoder block MLP LoRA adapters + norm layers, final MAE encoder norm, all global attention, and classifier; encoder attn and MLP base frozen.
+
+| Task | Status | Metric | Ours test | CBraMod paper | Difference | Best epoch | Epochs | Log |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| MentalArithmetic | completed | auroc | 0.7099 | 0.7905 | -0.0806 | 22 | 32 (ES@32) | logs/finetune_full_a40_lora/mentalarithmetic_global_attn.log |
+| BCIC2020-3 | completed | cohen_kappa | 0.3717 | 0.4216 | -0.0499 | 40 | 50 (ES@50) | logs/finetune_full_a40_lora/bcic2020_3_global_attn.log |
+| Mumtaz2016 | completed | auroc | 0.9742 | 0.9921 | -0.0179 | 11 | 21 (ES@21) | logs/finetune_full_a40_lora/mumtaz2016_global_attn.log |
+| FACED | completed | cohen_kappa | 0.3446 | 0.5041 | -0.1595 | 23 | 33 (ES@33) | logs/finetune_full_a40_lora/faced_global_attn.log |
+| PhysioNet-MI | completed | cohen_kappa | 0.4878 | 0.5222 | -0.0344 | 14 | 24 (ES@24) | logs/finetune_full_a40_lora/physionet_mi_global_attn.log |
+| ISRUC | completed | cohen_kappa | 0.7491 | 0.7442 | +0.0049 | 8 | 18 (ES@18) | logs/finetune_full_a40_lora/isruc_global_attn.log |
+| TUEV | completed | cohen_kappa | 0.6900 | 0.6772 | +0.0128 | 9 | 19 (ES@19) | logs/finetune_full_a40_lora/tuev_global_attn.log |
+| CHB-MIT | completed | auroc | 0.9941 | 0.8892 | +0.1049 | 3 | 13 (ES@13) | logs/finetune_full_a40_lora/chb_mit_global_attn.log |
+| TUAB | completed | auroc | 0.8840 | 0.9227 | -0.0387 | 2 | 12 (ES@12) | logs/finetune_full_a40_lora/tuab_global_attn.log |
+| SEED-V | skipped |  |  |  |  |  |  | prepared LMDB not found: /work/hdd/bgby/ykim18/projects/datasets/preprocessed/downstream/seed-v |
+| SHU-MI | skipped |  |  |  |  |  |  | prepared LMDB not found: /work/hdd/bgby/ykim18/projects/datasets/preprocessed/downstream/shu-mi |
+| SEED-VIG | skipped |  |  |  |  |  |  | prepared LMDB not found: /work/hdd/bgby/ykim18/projects/datasets/preprocessed/downstream/seed-vig |
